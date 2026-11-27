@@ -301,13 +301,13 @@ Formatversion: 1
         #    dfDeleteFilesNotFoundInAOT  = ret.addFieldValue( extendedTypeStr(NoYesId), deleteFilesNotFoundInAOT, "Удалить файлы для ненайденных объектов в АОТ");
         #    dfCheckDateTime             = ret.addFieldValue(extendedTypeStr(ModifiedDateTime), checkDateTime, "", "Экспортироваться в файл будут только те объекты что изменены после указанной даты и времени");
         #    dfLayerMode                 = ret.addFieldValue(enumStr(SysAOTExportLayerMode_CDT), layerMode, "Режим слоёв");
-        #    dfAOTPathMask               = ret.addFieldValue(extendedTypeStr(FilePath), aotPathMask, "Маска пути AOT", "Например: AOT\\Projects\\Shared\\ALK_CDT* или AOT\\Classes\\ALK*");
+        #    dfAOTPathMask               = ret.addFieldValue(extendedTypeStr(FilePath), aotPathMask, "Маска пути AOT", "Например: AOT\\Projects\\Shared\\Sys* или AOT\\Classes\\Sys*");
         #    dialogExamples = ret.addFieldValue(
         #        extendedTypeStr(String255)
-        #      , @"AOT: AOT\Classes\ALK*"
-        #      + '\n' + @"Проекты: AOT\Projects\Shared\ALK_CDT*"
-        #      + '\n' + @"SQL: AOT\SQL\Stored Procedures\ALK*"
-        #      + '\n' + @"Лейблы: AOT\Label Files\ALK*"
+        #      , @"AOT: AOT\Classes\Sys*"
+        #      + '\n' + @"Проекты: AOT\Projects\Shared\Sys*"
+        #      + '\n' + @"SQL: AOT\SQL\Stored Procedures\Sys*"
+        #      + '\n' + @"Лейблы: AOT\Label Files\Sys*"
         #      + '\n' + @"Исключение ветки: !AOT\Forms\*"
         #      + '\n' + @"Исключение нескольких: !AOT\Forms\*,AOT\Classes\*"
         #      , "Примеры масок"
@@ -352,7 +352,7 @@ Formatversion: 1
         #}
       ENDSOURCE
       SOURCE #exportLabelFiles
-        #// Label Files (каждый префикс - ALK, SYS, CIT, и т.д. - отдельный узел в AOT) не
+        #// Label Files (каждый префикс - SYS, CIT, и т.д. - отдельный узел в AOT) не
         #// отслеживаются через UtilElements - обычный calcUtilMap не работает, поэтому
         #// отдельный проход по AOTfirstChild/AOTnextSibling. ВАЖНО: обычный treeNodeExport() на
         #// самом префиксе даёт только МЕТАДАННЫЕ (список языков и имя .ald-файла без
@@ -361,7 +361,7 @@ Formatversion: 1
         #// меню AOT "Экспорт в файл меток"), но только на уровне языка (узел\<префикс>\Languages\<lang>,
         #// treeNodeType=NT_LABELFILELANGUAGE). Слой каждого префикса - через AOTLayer() (UtilElements тут ни при
         #// чём), фильтруется тем же layerMatches(), что и всё остальное в этом классе; имя префикса -
-        #// через objectNameMatches() (работает с маской вида AOT\Label Files\ALK*).
+        #// через objectNameMatches() (работает с маской вида AOT\Label Files\SYS*).
         #// Каждый префикс - в свою подпапку (Label Files\<ПРЕФИКС>\), а не плоско все вместе -
         #// в Standard-режиме стандартных префиксов много (десяток) и без подпапок одна плоская папка
         #// превращается в кашу из сотен файлов
@@ -1345,7 +1345,7 @@ Formatversion: 1
         #// с реальным определением - именно это и нужно для "как если бы существовали только
         #// стандартные слои". Проверено на реальном кастомизированном стандартном классе
         #// SalesTableType_ReturnItem: результат вернулся с AOTLayer=sys, diff с обычным экспортом показал
-        #// ровно два откатившихся ALK-блока, остальной код идентичен. Если объект вообще не
+        #// ровно два откатившихся usr-блока, остальной код идентичен. Если объект вообще не
         #// кастомизирован, возвращает тот же узел (поведение идентично текущему). Возвращает
         #// null для не layer-aware типов узлов - тогда возвращаем исходный узел как fallback
         #protected TreeNode standardLayerNode(TreeNode _node)
