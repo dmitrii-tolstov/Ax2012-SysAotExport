@@ -1,0 +1,43 @@
+﻿Exportfile for AOT version 1.0 or later
+Formatversion: 1
+
+***Element: DBE
+
+; Microsoft Dynamics AX Enumtype: SysAOTExportLayerMode_CDT выгружен
+; --------------------------------------------------------------------------------
+  ENUMTYPEVERSION 1
+  
+  ENUMTYPE #SysAOTExportLayerMode_CDT
+    PROPERTIES
+      Name                #SysAOTExportLayerMode_CDT
+      Label               #Режим слоёв экспорта AOT
+      UseEnumValue        #Yes
+    ENDPROPERTIES
+    
+    TYPEELEMENTS
+      #All
+      PROPERTIES
+        Name                #All
+        Label               #Все
+        EnumValue           #0
+      ENDPROPERTIES
+      
+      #Customization
+      PROPERTIES
+        Name                #Customization
+        Label               #Доработки
+        EnumValue           #1
+      ENDPROPERTIES
+      
+      #Standard
+      PROPERTIES
+        Name                #Standard
+        Label               #Стандарт
+        EnumValue           #2
+      ENDPROPERTIES
+      
+    ENDTYPEELEMENTS
+  ENDENUMTYPE
+  
+
+***Element: END

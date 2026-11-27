@@ -15,10 +15,10 @@ Formatversion: 1
     ENDPROPERTIES
     
     METHODS
-      SOURCE #calcSqlObjectMap
+      SOURCE #calcSQLObjectMap
         #// Получаем множество (название объекта SQL --> дата и время модификации)
         #// для указанного фильтра по типу объекта
-        #Map calcSqlObjectMap(str _objectTypeFilter)
+        #Map calcSQLObjectMap(str _objectTypeFilter)
         #{
         #    Map                 ret;
         #
@@ -76,8 +76,24 @@ Formatversion: 1
         #    utcdatetime     dt;
         #    str             elementName;
         #    utcdatetime     modifiedDateTime;
+        #    UtilEntryLevel  levelFrom;
+        #    UtilEntryLevel  levelTo;
         #;
         #    ret = new Map(types::String,types::UtcDateTime);
+        #
+        #    levelFrom   = UtilEntryLevel::sys;
+        #    levelTo     = UtilEntryLevel::usp;
+        #
+        #    switch (layerMode)
+        #    {
+        #        case SysAOTExportLayerMode_CDT::Customization :
+        #            levelFrom   = #LayerCustomizationFrom;
+        #            break;
+        #
+        #        case SysAOTExportLayerMode_CDT::Standard :
+        #            levelTo     = #LayerStandardTo;
+        #            break;
+        #    }
         #
         #    while select UtilElements
         #        where ( UtilElements.recordType == _recordType
@@ -98,8 +114,8 @@ Formatversion: 1
         #                 || UtilElements.recordType == UtilElementType::TableFieldGroup )
         #                )
         #              )
-        #            && (UtilElements.modifiedBy || UtilElements.createdBy)
-        #            && (UtilElements.utilLevel == UtilEntryLevel::cus || UtilElements.utilLevel == UtilEntryLevel::usr)
+        #            && UtilElements.utilLevel >= levelFrom
+        #            && UtilElements.utilLevel <= levelTo
         #    {
         #        switch (UtilElements.recordType)
         #        {
@@ -141,29 +157,69 @@ Formatversion: 1
         #    return ret;
         #}
       ENDSOURCE
+      SOURCE #canonicalTreeNodePath
+        #// Возвращает путь ветки в каноническом написании из treeNodePathSet
+        #protected str canonicalTreeNodePath(str _treeNodePath)
+        #{
+        #    Enumerator  pathEnumerator = this.treeNodePathSet().getEnumerator();
+        #    str         treeNodePath;
+        #;
+        #    // Label Files не в treeNodePathSet (у неё свой, не UtilElements-основанный механизм
+        #    // экспорта), но маска AOT\Label Files\<префикс> должна работать - отдельный случай
+        #    if (strUpr(_treeNodePath) == strUpr(@"Label Files"))
+        #    {
+        #        return @"Label Files";
+        #    }
+        #
+        #    while (pathEnumerator.moveNext())
+        #    {
+        #        treeNodePath = pathEnumerator.current();
+        #
+        #        if (strUpr(treeNodePath) == strUpr(_treeNodePath))
+        #        {
+        #            return treeNodePath;
+        #        }
+        #    }
+        #
+        #    return "";
+        #}
+      ENDSOURCE
       SOURCE #classDeclaration
-        #// Класс экспорта объектов AOT из слоёв usr и cus в указанную папку
+        #// Класс экспорта объектов AOT (All / Customization / Standard) в указанную папку
         #class SysAOTExport_CDT extends RunBase
         #{
         #    DialogField     dfXppDir;
         #    DialogField     dfDeleteFilesNotFoundInAOT;
         #    DialogField     dfCheckDateTime;
+        #    DialogField     dfLayerMode;
+        #    DialogField     dfAOTPathMask;
         #
         #    FilePath        xppDir;
         #    Map             currentDirMap;  // Множество (treeNodePath --> currentDir)
         #    Map             deletedDirMap;  // Множество (treeNodePath --> deletetDir)
         #    boolean         deleteFilesNotFoundInAOT;
+        #    str             aotPathMask;
         #
         #    Set             treeNodePathSet;
         #    Set             ignoreTreeNodePathSet;
         #
         #    utcdatetime     checkDateTime;
         #
-        #    #define.CurrentVersion(2)
+        #    SysAOTExportLayerMode_CDT layerMode;
+        #
+        #    // Границы диапазонов слоёв для фильтра в where.
+        #    // Порядок значений UtilEntryLevel: sys, syp, gls, glp, fpk, fpp, sln, slp,
+        #    // isv, isp, var, vap, cus, cup, usr, usp (см. SysTreeNode::isPatchLayer),
+        #    // поэтому слои доработок — непрерывный верхний диапазон
+        #    #define.LayerCustomizationFrom(UtilEntryLevel::var)
+        #    #define.LayerStandardTo(UtilEntryLevel::isp)
+        #
+        #    #define.CurrentVersion(3)
         #    #localMacro.CurrentList
         #        xppDir
         #      , deleteFilesNotFoundInAOT
         #      , checkDateTime
+        #      , layerMode
         #    #endmacro
         #}
       ENDSOURCE
@@ -171,8 +227,7 @@ Formatversion: 1
         #// Создаём директорию для указанной ветки только в том случае если в этом возникает необходимость
         #protected FilePath currentDir(
         #    str     _treeNodePath
-        #  , boolean _createIfNotExist = true
-        #)
+        #  , boolean _createIfNotExist = true)
         #{
         #    FilePath    currentDir = xppDir + "\\" + _treeNodePath;
         #;
@@ -206,22 +261,20 @@ Formatversion: 1
       ENDSOURCE
       SOURCE #deletedDir
         #// Создаём директорию с удаляемыми объектами для указанной ветки только в том случае если в этом возникает необходимость
-        #protected FilePath deletedDir(str treeNodePath)
+        #protected FilePath deletedDir(str _treeNodePath)
         #{
         #    FilePath    deletedDir;
         #;
-        #    if (!this.deletedDirMap().exists(treeNodePath))
+        #    if (!this.deletedDirMap().exists(_treeNodePath))
         #    {
-        #        deletedDir  = xppDir + @"\DELETED\" + treeNodePath;
+        #        deletedDir  = xppDir + @"\DELETED\" + _treeNodePath;
         #        if ( !SysFile::fileExists( deletedDir,true))
-        #        {
         #            SysFile::createDirectory(deletedDir);
-        #        }
         #
-        #        this.deletedDirMap().insert(treeNodePath, deletedDir);
+        #        this.deletedDirMap().insert(_treeNodePath, deletedDir);
         #    }
         #
-        #    return this.deletedDirMap().lookup(treeNodePath);
+        #    return this.deletedDirMap().lookup(_treeNodePath);
         #}
       ENDSOURCE
       SOURCE #deletedDirMap
@@ -239,26 +292,182 @@ Formatversion: 1
       SOURCE #dialog
         #protected Object dialog()
         #{
-        #    Dialog ret;
+        #    Dialog       ret;
+        #    DialogField  dialogExamples;
         #
         #    ret = super();
         #
         #    dfXppDir                    = ret.addFieldValue( extendedTypeStr(FilePath), xppDir);
         #    dfDeleteFilesNotFoundInAOT  = ret.addFieldValue( extendedTypeStr(NoYesId), deleteFilesNotFoundInAOT, "Удалить файлы для ненайденных объектов в АОТ");
-        #    dfCheckDateTime             = ret.addFieldValue( extendedTypeStr(ModifiedDateTime), checkDateTime, "", "Экспортироваться в файл будут только те объекты что изменены после указанной даты и времени");
+        #    dfCheckDateTime             = ret.addFieldValue(extendedTypeStr(ModifiedDateTime), checkDateTime, "", "Экспортироваться в файл будут только те объекты что изменены после указанной даты и времени");
+        #    dfLayerMode                 = ret.addFieldValue(enumStr(SysAOTExportLayerMode_CDT), layerMode, "Режим слоёв");
+        #    dfAOTPathMask               = ret.addFieldValue(extendedTypeStr(FilePath), aotPathMask, "Маска пути AOT", "Например: AOT\\Projects\\Shared\\ALK_CDT* или AOT\\Classes\\ALK*");
+        #    dialogExamples = ret.addFieldValue(
+        #        extendedTypeStr(String255)
+        #      , @"AOT: AOT\Classes\ALK*"
+        #      + '\n' + @"Проекты: AOT\Projects\Shared\ALK_CDT*"
+        #      + '\n' + @"SQL: AOT\SQL\Stored Procedures\ALK*"
+        #      + '\n' + @"Лейблы: AOT\Label Files\ALK*"
+        #      + '\n' + @"Исключение ветки: !AOT\Forms\*"
+        #      + '\n' + @"Исключение нескольких: !AOT\Forms\*,AOT\Classes\*"
+        #      , "Примеры масок"
+        #      );
+        #    dialogExamples.multiLine(true);
+        #    dialogExamples.displayLength(40);
+        #    dialogExamples.displayHeight(3);
+        #    dialogExamples.allowEdit(false);
         #
         #    return ret;
         #}
       ENDSOURCE
-      SOURCE #exportSqlObject
+      SOURCE #excludedTreeNodePath
+        #// Каноническое имя ветки из инвертированной маски (без ведущего "!")
+        #protected str excludedTreeNodePath()
+        #{
+        #    container pathFilter = this.parseAOTPathMask(subStr(aotPathMask, 2, strLen(aotPathMask) - 1));
+        #
+        #    return this.canonicalTreeNodePath(conPeek(pathFilter, 1));
+        #}
+      ENDSOURCE
+      SOURCE #excludedTreeNodePaths
+        #// Канонические имена ВСЕХ веток из инвертированной маски (без ведущего "!") -
+        #// несколько веток через запятую, например "AOT\Forms\*,AOT\Classes\*". Заменяет
+        #// прежнюю excludedTreeNodePath() (одна ветка, 24.08) - понадобилось исключить сразу
+        #// Forms И Classes одним прогоном (см. exportStandard()). Старый метод больше не вызывается -
+        #// оставлен как есть, потому что MCP-инструмент не умеет удалять методы из класса
+        #protected Set excludedTreeNodePaths()
+        #{
+        #    Set       ret = new Set(Types::String);
+        #    container pieces = this.splitCommaList(subStr(aotPathMask, 2, strLen(aotPathMask) - 1));
+        #    container pathFilter;
+        #    int       i;
+        #;
+        #    for (i = 1; i <= conLen(pieces); i++)
+        #    {
+        #        pathFilter = this.parseAOTPathMask(conPeek(pieces, i));
+        #        ret.add(this.canonicalTreeNodePath(conPeek(pathFilter, 1)));
+        #    }
+        #
+        #    return ret;
+        #}
+      ENDSOURCE
+      SOURCE #exportLabelFiles
+        #// Label Files (каждый префикс - ALK, SYS, CIT, и т.д. - отдельный узел в AOT) не
+        #// отслеживаются через UtilElements - обычный calcUtilMap не работает, поэтому
+        #// отдельный проход по AOTfirstChild/AOTnextSibling. ВАЖНО: обычный treeNodeExport() на
+        #// самом префиксе даёт только МЕТАДАННЫЕ (список языков и имя .ald-файла без
+        #// самого текста меток) - проверено реальным вызовом, содержимое - только в физических
+        #// .ald-файлах на AOS, доступных через SysLabelFile::newTreeNode+toFile (тот же API, что у пункта
+        #// меню AOT "Экспорт в файл меток"), но только на уровне языка (узел\<префикс>\Languages\<lang>,
+        #// treeNodeType=NT_LABELFILELANGUAGE). Слой каждого префикса - через AOTLayer() (UtilElements тут ни при
+        #// чём), фильтруется тем же layerMatches(), что и всё остальное в этом классе; имя префикса -
+        #// через objectNameMatches() (работает с маской вида AOT\Label Files\ALK*).
+        #// Каждый префикс - в свою подпапку (Label Files\<ПРЕФИКС>\), а не плоско все вместе -
+        #// в Standard-режиме стандартных префиксов много (десяток) и без подпапок одна плоская папка
+        #// превращается в кашу из сотен файлов
+        #// Имя = <префикс>_<язык>.ald - сохранено и внутри подпапки для единообразия. Без учёта
+        #// checkDateTime - у языка нет доступной даты изменения, языков немного, полный переэкспорт
+        #// каждый раз дешёво
+        #protected int exportLabelFiles()
+        #{
+        #    str             treeNodePath = @"Label Files";
+        #    TreeNode        labelFilesNode = TreeNode::findNode(@"\" + treeNodePath);
+        #    TreeNode        prefixNode;
+        #    TreeNode        languagesNode;
+        #    TreeNode        langNode;
+        #    SysLabelFile    sysLabelFile;
+        #    FileName        fileName;
+        #    str             prefixDir;
+        #    int             cnt;
+        #;
+        #    if (!labelFilesNode)
+        #    {
+        #        warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #        return 0;
+        #    }
+        #
+        #    for (prefixNode = labelFilesNode.AOTfirstChild(); prefixNode; prefixNode = prefixNode.AOTnextSibling())
+        #    {
+        #        if (!this.layerMatches(prefixNode.AOTLayer()))
+        #        {
+        #            continue;
+        #        }
+        #
+        #        if (!this.objectNameMatches(prefixNode.AOTname()))
+        #        {
+        #            continue;
+        #        }
+        #
+        #        languagesNode = prefixNode.AOTfindChild("Languages");
+        #        if (!languagesNode)
+        #        {
+        #            warning(strFmt('У префикса "%1" нет узла Languages, пропущен', prefixNode.AOTname()));
+        #            continue;
+        #        }
+        #
+        #        prefixDir = treeNodePath + @"\" + this.sanitizeFileName(prefixNode.AOTname());
+        #
+        #        for (langNode = languagesNode.AOTfirstChild(); langNode; langNode = langNode.AOTnextSibling())
+        #        {
+        #            sysLabelFile = SysLabelFile::newTreeNode(langNode);
+        #            if (!sysLabelFile)
+        #            {
+        #                warning(strFmt('Не удалось создать SysLabelFile для "%1\\%2"', prefixNode.AOTname(), langNode.AOTname()));
+        #                continue;
+        #            }
+        #
+        #            fileName = strFmt("%1\\%2_%3.%4", this.currentDir(prefixDir), this.sanitizeFileName(prefixNode.AOTname()), this.sanitizeFileName(langNode.AOTname()), "ald");
+        #
+        #            if (sysLabelFile.toFile(fileName))
+        #            {
+        #                cnt++;
+        #            }
+        #            else
+        #            {
+        #                warning(strFmt('Не удалось экспортировать файл меток "%1\\%2"', prefixNode.AOTname(), langNode.AOTname()));
+        #            }
+        #        }
+        #    }
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportProjectNode
+        #protected void exportProjectNode(
+        #    TreeNode _projectNode
+        #  , FileName _xpoFileName)
+        #{
+        #    #AotExport
+        #
+        #    ProjectNode projectNode;
+        #    TreeNode    treeNodeToExport;
+        #    int         projectExportFlag;
+        #;
+        #    projectNode = _projectNode as ProjectNode;
+        #
+        #    if (!projectNode)
+        #    {
+        #        throw error(Error::wrongUseOfFunction(funcName()));
+        #    }
+        #
+        #    treeNodeToExport   = projectNode.loadForInspection();
+        #    projectExportFlag  = #export;
+        #    projectExportFlag += #expKeepIds;
+        #    projectExportFlag += #expLayer;
+        #    projectExportFlag += #expProjectOnly;
+        #
+        #    treeNodeToExport.treeNodeExport(_xpoFileName, projectExportFlag);
+        #}
+      ENDSOURCE
+      SOURCE #exportSQLObject
         #// Сохраняем исходный код объекта SQL в файл в указанную папку
-        #protected boolean exportSqlObject(
-        #    str Name
-        #  , str treeNodePath
-        #)
+        #protected boolean exportSQLObject(
+        #    str _name
+        #  , str _treeNodePath)
         #{
         #    SysSQLDataList_CDT  sqlData;
         #    str                 objectContent;
+        #    FileName            fileName;
         #;
         #    sqlData = SysSQLDataList_CDT::constructDBCurrent_Server(strFmt(@"
         #        SELECT m.definition
@@ -267,20 +476,286 @@ Formatversion: 1
         #            ON m.object_id = o.object_id
         #         WHERE o.type_desc IN (%1)
         #           AND o.name = '%2'
-        #    ", this.treeNodePath2SqlObjectTypeFilter(treeNodePath)
-        #     , Name
+        #    ", this.treeNodePath2SQLObjectTypeFilter(_treeNodePath)
+        #     , strReplace(_name, "'", "''")
         #    ));
         #
         #    if (!sqlData.moveNext())
         #    {
-        #        return checkFailed(strFmt("Для объекта %1 (тип %2) не найдено определение", Name, this.treeNodePath2SqlObjectTypeFilter(treeNodePath)));
+        #        return checkFailed(strFmt("Для объекта %1 (тип %2) не найдено определение", _name, this.treeNodePath2SQLObjectTypeFilter(_treeNodePath)));
         #    }
         #
         #    objectContent   = sqlData.getString(1);
         #
-        #    System.IO.File::WriteAllText(strFmt("%1\\%2.%3", this.currentDir(treeNodePath), Name, "sql"), objectContent);
+        #    fileName    = strFmt("%1\\%2.%3", this.currentDir(_treeNodePath), this.sanitizeFileName(_name), "sql");
+        #
+        #    new FileIOPermission(fileName, "rw").assert();
+        #
+        #    System.IO.File::WriteAllText(fileName, objectContent);
+        #
+        #    CodeAccessPermission::revertAssert();
         #
         #    return true;
+        #}
+      ENDSOURCE
+      SOURCE #exportSysDocEnums
+        #protected int exportSysDocEnums()
+        #{
+        #    str                         treeNodePath = @"System Documentation\Enums";
+        #    TreeNode                    branch = TreeNode::findNode(@"\" + treeNodePath);
+        #    TreeNode                    node;
+        #    DictEnum                    de;
+        #    FileName                    fileName;
+        #    System.Text.StringBuilder   sb;
+        #    int                         i, cnt;
+        #;
+        #    if (!branch)
+        #    {
+        #        warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #
+        #        return 0;
+        #    }
+        #
+        #    for (node = branch.AOTfirstChild(); node; node = node.AOTnextSibling())
+        #    {
+        #        de = new DictEnum(enumName2Id(node.AOTname()));
+        #        if (!de)
+        #        {
+        #            warning(strFmt('enumName2Id/DictEnum не нашёл enum "%1", пропущен', node.AOTname()));
+        #            continue;
+        #        }
+        #
+        #        sb = new System.Text.StringBuilder();
+        #        sb.AppendLine("Index, Value, Symbol, Label");
+        #        for (i = 0; i < de.values(); i++)
+        #        {
+        #            sb.AppendLine(strFmt("%1, %2, %3, %4", i, de.index2Value(i), de.index2Symbol(i), de.index2Label(i)));
+        #        }
+        #
+        #        fileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), this.sanitizeFileName(node.AOTname()), "txt");
+        #
+        #        new FileIOPermission(fileName, "rw").assert();
+        #        System.IO.File::WriteAllText(fileName, sb.ToString());
+        #        CodeAccessPermission::revertAssert();
+        #
+        #        cnt++;
+        #    }
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportSysDocReservedWords
+        #protected int exportSysDocReservedWords()
+        #{
+        #    str         treeNodePath = @"System Documentation\Reserved Words";
+        #    TreeNode    branch = TreeNode::findNode(@"\" + treeNodePath);
+        #    TreeNode    node;
+        #    FileName    fileName;
+        #    int         cnt;
+        #;
+        #    if (!branch)
+        #    {
+        #        warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #
+        #        return 0;
+        #    }
+        #
+        #    for (node = branch.AOTfirstChild(); node; node = node.AOTnextSibling())
+        #    {
+        #        fileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), this.sanitizeFileName(node.AOTname()), "txt");
+        #
+        #        new FileIOPermission(fileName, "rw").assert();
+        #        System.IO.File::WriteAllText(fileName, node.AOTname());
+        #        CodeAccessPermission::revertAssert();
+        #
+        #        cnt++;
+        #    }
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportSysDocTables
+        #protected int exportSysDocTables()
+        #{
+        #    str                         treeNodePath = @"System Documentation\Tables";
+        #    TreeNode                    branch = TreeNode::findNode(@"\" + treeNodePath);
+        #    TreeNode                    node;
+        #    DictTable                   dt;
+        #    DictField                   df;
+        #    FileName                    fileName;
+        #    System.Text.StringBuilder   sb;
+        #    int                         i, fieldId, cnt;
+        #;
+        #    if (!branch)
+        #    {
+        #        warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #
+        #        return 0;
+        #    }
+        #
+        #    for (node = branch.AOTfirstChild(); node; node = node.AOTnextSibling())
+        #    {
+        #        dt = new DictTable(tableName2Id(node.AOTname()));
+        #        if (!dt)
+        #        {
+        #            warning(strFmt('tableName2Id/DictTable не нашёл таблицу "%1", пропущена', node.AOTname()));
+        #            continue;
+        #        }
+        #
+        #        sb = new System.Text.StringBuilder();
+        #        sb.AppendLine(strFmt("Table: %1 (%2)", dt.name(), dt.label()));
+        #        sb.AppendLine("Field, Type, Length, Mandatory");
+        #        for (i = 1; i <= dt.fieldCnt(); i++)
+        #        {
+        #            fieldId = dt.fieldCnt2Id(i);
+        #            df = new DictField(dt.id(), fieldId);
+        #            if (!df)
+        #                continue;
+        #
+        #            sb.AppendLine(strFmt("%1, %2, %3, %4"
+        #                , df.name()
+        #                , enum2str(df.baseType())
+        #                , df.stringLen()
+        #                , df.mandatory() ? "Yes" : "No"
+        #                ));
+        #        }
+        #
+        #        fileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), this.sanitizeFileName(node.AOTname()), "txt");
+        #
+        #        new FileIOPermission(fileName, "rw").assert();
+        #        System.IO.File::WriteAllText(fileName, sb.ToString());
+        #        CodeAccessPermission::revertAssert();
+        #
+        #        cnt++;
+        #    }
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportSysDocToolTipBranch
+        #protected int exportSysDocToolTipBranch(str _branchName)
+        #{
+        #    str         treeNodePath = @"System Documentation\" + _branchName;
+        #    TreeNode    branch = TreeNode::findNode(@"\System Documentation\" + _branchName);
+        #    TreeNode    node;
+        #    FileName    fileName;
+        #    int         cnt;
+        #;
+        #    if (!branch)
+        #    {
+        #        warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #
+        #        return 0;
+        #    }
+        #
+        #    for (node = branch.AOTfirstChild(); node; node = node.AOTnextSibling())
+        #    {
+        #        fileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), this.sanitizeFileName(node.AOTname()), "txt");
+        #
+        #        new FileIOPermission(fileName, "rw").assert();
+        #        System.IO.File::WriteAllText(fileName, node.AOTtoolTip());
+        #        CodeAccessPermission::revertAssert();
+        #
+        #        cnt++;
+        #    }
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportSysDocTypes
+        #protected int exportSysDocTypes()
+        #{
+        #    #Properties
+        #
+        #    str                         treeNodePath = @"System Documentation\Types";
+        #    TreeNode                    branch = TreeNode::findNode(@"\" + treeNodePath);
+        #    TreeNode                    node;
+        #    DictType                    dtp;
+        #    FileName                    fileName;
+        #    System.Text.StringBuilder   sb;
+        #    str                         decimalsProp;
+        #    int                         cnt;
+        #;
+        #    if (!branch)
+        #    {
+        #        warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #
+        #        return 0;
+        #    }
+        #
+        #    for (node = branch.AOTfirstChild(); node; node = node.AOTnextSibling())
+        #    {
+        #        dtp = new DictType(extendedTypeName2Id(node.AOTname()));
+        #        if (!dtp)
+        #        {
+        #            warning(strFmt('extendedTypeName2Id/DictType не нашёл тип "%1", пропущен', node.AOTname()));
+        #            continue;
+        #        }
+        #
+        #        decimalsProp = findProperty(node.AOTgetProperties(), #PropertyNoOfDecimals);
+        #
+        #        sb = new System.Text.StringBuilder();
+        #        sb.AppendLine(strFmt("Name:      %1", dtp.name()));
+        #        sb.AppendLine(strFmt("Label:     %1", dtp.label()));
+        #        sb.AppendLine(strFmt("Help:      %1", dtp.help()));
+        #        sb.AppendLine(strFmt("BaseType:  %1", enum2str(dtp.baseType())));
+        #        sb.AppendLine(strFmt("StringLen: %1", dtp.stringLen()));
+        #        sb.AppendLine(strFmt("ArraySize: %1", dtp.arraySize()));
+        #        sb.AppendLine(strFmt("Decimals:  %1", (decimalsProp != "" && decimalsProp != "Auto") ? decimalsProp : "(Auto)"));
+        #
+        #        fileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), this.sanitizeFileName(node.AOTname()), "txt");
+        #
+        #        new FileIOPermission(fileName, "rw").assert();
+        #        System.IO.File::WriteAllText(fileName, sb.ToString());
+        #        CodeAccessPermission::revertAssert();
+        #
+        #        cnt++;
+        #    }
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportSystemDocumentation
+        #protected int exportSystemDocumentation()
+        #{
+        #    int cnt;
+        #;
+        #    cnt += this.exportSysDocToolTipBranch("Functions");
+        #    cnt += this.exportSysDocToolTipBranch("Classes");
+        #    cnt += this.exportSysDocReservedWords();
+        #    cnt += this.exportSysDocEnums();
+        #    cnt += this.exportSysDocTables();
+        #    cnt += this.exportSysDocTypes();
+        #
+        #    return cnt;
+        #}
+      ENDSOURCE
+      SOURCE #exportTreeNodePathSet
+        #protected Set exportTreeNodePathSet()
+        #{
+        #    container pathFilter;
+        #    Set       ret;
+        #    str       treeNodePath;
+        #;
+        #    if (!aotPathMask)
+        #    {
+        #        return this.treeNodePathSet();
+        #    }
+        #
+        #    // Расширено с одной исключаемой ветки до нескольких (excludedTreeNodePaths, смешанный
+        #    // через запятую) - понадобилось исключить сразу Forms и Classes одним прогоном
+        #    if (this.isNegatedMask())
+        #    {
+        #        return Set::difference(this.treeNodePathSet(), this.excludedTreeNodePaths());
+        #    }
+        #
+        #    pathFilter   = this.parseAOTPathMask(aotPathMask);
+        #    treeNodePath = this.canonicalTreeNodePath(conPeek(pathFilter, 1));
+        #
+        #    ret = new Set(Types::String);
+        #    ret.add(treeNodePath);
+        #
+        #    return ret;
         #}
       ENDSOURCE
       SOURCE #getFromDialog
@@ -295,6 +770,8 @@ Formatversion: 1
         #        xppDir                      = dfXppDir.value();
         #        deleteFilesNotFoundInAOT    = dfDeleteFilesNotFoundInAOT.value();
         #        checkDateTime               = dfCheckDateTime.value();
+        #        layerMode                   = dfLayerMode.value();
+        #        aotPathMask                 = dfAOTPathMask.value();
         #    }
         #
         #    return ret;
@@ -314,6 +791,68 @@ Formatversion: 1
         #    return ignoreTreeNodePathSet;
         #}
       ENDSOURCE
+      SOURCE #isCustomizedNode
+        #// Дешёвая проверка БЕЗ клонирования - есть ли у объекта вообще определение выше
+        #// стандартных слоёв (#LayerStandardTo). Если нет - standardLayerNode()/nodeInLayer()
+        #// вызывать не нужно, смёрженный вид и так совпадает со стандартным - это подавляющее
+        #// большинство объектов в Standard-экспорте. Не layer-aware типы узлов считаем
+        #// "может быть кастомизирован" - безопасный fallback, поведение как до этого фикса
+        #protected boolean isCustomizedNode(TreeNode _node)
+        #{
+        #    Set             layers;
+        #    SetEnumerator   se;
+        #    UtilEntryLevel  layer;
+        #;
+        #    if (!_node.treeNodeType().isLayerAware())
+        #    {
+        #        return true;
+        #    }
+        #
+        #    layers = SysTreeNode::getLayeredNodeMap(_node, false).valueSet();
+        #    se = layers.getEnumerator();
+        #
+        #    while (se.moveNext())
+        #    {
+        #        layer = se.current();
+        #        if (layer > #LayerStandardTo)
+        #        {
+        #            return true;
+        #        }
+        #    }
+        #
+        #    return false;
+        #}
+      ENDSOURCE
+      SOURCE #isNegatedMask
+        #// Ведущий "!" в маске означает инверсию: не "только эта ветка", а "все ветки
+        #// КРОМЕ этой" - нужно, чтобы разделить Standard-экспорт на "формы" и "всё остальное"
+        #// (нестабильность nodeInLayer()/standardLayerNode() именно на Form, см. память
+        #// open-issue-standard-export-oom-leak.md)
+        #protected boolean isNegatedMask()
+        #{
+        #    return aotPathMask && subStr(aotPathMask, 1, 1) == '!';
+        #}
+      ENDSOURCE
+      SOURCE #layerMatches
+        #protected boolean layerMatches(UtilEntryLevel _level)
+        #{
+        #    boolean isCustomizationLayer;
+        #;
+        #    if (layerMode == SysAOTExportLayerMode_CDT::All)
+        #    {
+        #        return true;
+        #    }
+        #
+        #    isCustomizationLayer = (_level >= #LayerCustomizationFrom);
+        #
+        #    if (layerMode == SysAOTExportLayerMode_CDT::Customization)
+        #    {
+        #        return isCustomizationLayer;
+        #    }
+        #
+        #    return !isCustomizationLayer;
+        #}
+      ENDSOURCE
       SOURCE #new
         #public void new()
         #{
@@ -321,12 +860,76 @@ Formatversion: 1
         #    super();
         #
         #    checkDateTime = DateTimeUtil::addDays(DateTimeUtil::utcNow(),-10);
+        #    layerMode = SysAOTExportLayerMode_CDT::Customization;
+        #}
+      ENDSOURCE
+      SOURCE #objectNameMatches
+        #protected boolean objectNameMatches(str _objectName)
+        #{
+        #    container pathFilter;
+        #    str       objectNameMask;
+        #;
+        #    if (!aotPathMask)
+        #    {
+        #        return true;
+        #    }
+        #
+        #    // Инвертированная маска исключает целую ветку (см. exportTreeNodePathSet) - имя
+        #    // объекта внутри оставшихся веток не фильтруется
+        #    if (this.isNegatedMask())
+        #    {
+        #        return true;
+        #    }
+        #
+        #    pathFilter     = this.parseAOTPathMask(aotPathMask);
+        #    objectNameMask = conPeek(pathFilter, 2);
+        #
+        #    return strUpr(_objectName) like strUpr(objectNameMask);
         #}
       ENDSOURCE
       SOURCE #pack
         #container pack()
         #{
         #    return [#CurrentVersion,#CurrentList];
+        #}
+      ENDSOURCE
+      SOURCE #parseAOTPathMask
+        #protected container parseAOTPathMask(str _aotPathMask)
+        #{
+        #    str normalizedMask;
+        #    str treeNodePath;
+        #    str objectNameMask;
+        #    int lastSeparator;
+        #    int i;
+        #;
+        #    normalizedMask = strLRTrim(strReplace(_aotPathMask, "/", @"\"));
+        #
+        #    if (subStr(strUpr(normalizedMask), 1, 4) == @"AOT\")
+        #    {
+        #        normalizedMask = subStr(normalizedMask, 5, strLen(normalizedMask) - 4);
+        #    }
+        #
+        #    if (subStr(strUpr(normalizedMask), 1, 15) == @"PROJECT\SHARED\")
+        #    {
+        #        normalizedMask = @"Projects\Shared\" + subStr(normalizedMask, 16, strLen(normalizedMask) - 15);
+        #    }
+        #
+        #    for (i = strLen(normalizedMask); i >= 1; i--)
+        #    {
+        #        if (subStr(normalizedMask, i, 1) == @"\")
+        #        {
+        #            lastSeparator = i;
+        #            break;
+        #        }
+        #    }
+        #
+        #    if (lastSeparator)
+        #    {
+        #        treeNodePath   = strLRTrim(subStr(normalizedMask, 1, lastSeparator - 1));
+        #        objectNameMask = strLRTrim(subStr(normalizedMask, lastSeparator + 1, strLen(normalizedMask) - lastSeparator));
+        #    }
+        #
+        #    return [treeNodePath, objectNameMask];
         #}
       ENDSOURCE
       SOURCE #run
@@ -352,33 +955,72 @@ Formatversion: 1
         #    Name                Name;
         #    UtilElementType     UtilElementType;
         #    boolean             isSQLPath;
+        #    boolean             isProjectPath;
+        #    SysOperationProgress exportProgress;
+        #    int                 progressCount;
+        #    int                 progressTotal;
+        #    Set                 matchingNameSet;
+        #    SetEnumerator       matchingNameEnumerator;
+        #    boolean             usedStandardClone;
         #;
         #    if ( !this.validate())
-        #    {
         #        throw Error("Обновления отменены");
-        #    }
+        #
+        #    exportProgress = new SysOperationProgress();
+        #    exportProgress.setCaption(this.caption());
         #
         #    exportFlag = #export;
         #    exportFlag += #expKeepIds;
         #
         #    setPrefix(this.caption());
         #
-        #    pathEnumerator  = this.treeNodePathSet().getEnumerator();
+        #    pathEnumerator  = this.exportTreeNodePathSet().getEnumerator();
         #    while (pathEnumerator.moveNext())
         #    {
-        #        // Каталог. Например, Data Dictionary\Extended Data Types или SQL\Stored Procedures
         #        treeNodePath    = pathEnumerator.current();
+        #
+        #        if ( layerMode == SysAOTExportLayerMode_CDT::Standard
+        #          && ( this.treeNodePathIsSQL(treeNodePath)
+        #            || treeNodePath == @"Projects\Shared" ) )
+        #        {
+        #            continue;
+        #        }
         #
         #        setprefix(treeNodePath);
         #
-        #        isSQLPath   = this.treeNodePathIsSql(treeNodePath);
+        #        isSQLPath   = this.treeNodePathIsSQL(treeNodePath);
+        #        isProjectPath = (treeNodePath == @"Projects\Shared");
         #        if (isSQLPath)
         #        {
-        #            utilMap = this.calcSqlObjectMap(this.treeNodePath2SqlObjectTypeFilter(treeNodePath));
+        #            utilMap = this.calcSQLObjectMap(this.treeNodePath2SQLObjectTypeFilter(treeNodePath));
+        #        }
+        #        else if (treeNodePath == @"Projects\Shared")
+        #        {
+        #            pathNode        = SysTreeNode::getSharedProject();
+        #
+        #            if (!pathNode)
+        #            {
+        #                warning(strFmt('Ветка "%1" недоступна, выгрузка общих проектов пропущена', treeNodePath));
+        #                continue;
+        #            }
+        #
+        #            UtilElementType = UtilElementType::SharedProject;
+        #            utilMap         = this.calcUtilMap(UtilElementType);
+        #        }
+        #        else if (treeNodePath == @"Label Files")
+        #        {
+        #            // Выгружается отдельным механизмом ниже, не через calcUtilMap - пропускаем цикл по utilMap
+        #            continue;
         #        }
         #        else
         #        {
         #            pathNode    = TreeNode::findNode(treeNodePath);
+        #
+        #            if (!pathNode)
+        #            {
+        #                warning(strFmt('Ветка "%1" не найдена в AOT, пропущена', treeNodePath));
+        #                continue;
+        #            }
         #
         #            if (pathNode.treeNodeName() == "Reports")
         #            {
@@ -393,18 +1035,43 @@ Formatversion: 1
         #            utilMap = this.calcUtilMap(UtilElementType);
         #        }
         #
+        #        // calcUtilMap не знает про aotPathMask (только про layerMode) и возвращает ВСЕ объекты типа.
+        #        // Фильтруем по маске ЗДЕСЬ, ДО того как тронем progressTotal/exportProgress.setText в цикле -
+        #        // иначе при узкой маске (например один класс) цикл всё равно трогает UI-обновление
+        #        // прогресс-бара для ВСЕХ объектов типа (например всех 25000+ классов), что визуально
+        #        // и по времени неотличимо от полного немаскированного экспорта, хотя реально выгружаются единицы.
+        #        matchingNameSet = new Set(Types::String);
         #        me = utilMap.getEnumerator();
         #        while (me.moveNext())
         #        {
-        #            Name    = me.currentKey();
+        #            Name = me.currentKey();
+        #            if (Name && this.objectNameMatches(Name))
+        #            {
+        #                matchingNameSet.add(Name);
+        #            }
+        #        }
         #
-        #            modifiedDateTime    = me.currentValue();
+        #        progressCount = 0;
+        #        progressTotal = matchingNameSet.elements();
+        #        exportProgress.setTotal(progressTotal);
+        #        exportProgress.setCount(progressCount);
+        #        exportProgress.setText(strFmt("%1: %2 из %3", treeNodePath, progressCount, progressTotal));
+        #
+        #        matchingNameEnumerator = matchingNameSet.getEnumerator();
+        #        while (matchingNameEnumerator.moveNext())
+        #        {
+        #            Name    = matchingNameEnumerator.current();
+        #            progressCount++;
+        #            exportProgress.setCount(progressCount);
+        #            exportProgress.setText(strFmt("%1 — %2 (%3 из %4)", treeNodePath, Name, progressCount, progressTotal));
+        #
+        #            modifiedDateTime    = utilMap.lookup(Name);
         #
         #            if (modifiedDateTime >= checkDateTime)
         #            {
         #                if (isSQLPath)
         #                {
-        #                    this.exportSqlObject(
+        #                    this.exportSQLObject(
         #                        Name
         #                      , treeNodePath
         #                    );
@@ -414,26 +1081,75 @@ Formatversion: 1
         #                {
         #                    curNode = pathNode.AOTfindChild(Name);
         #                    if (!curNode && UtilElementType == UtilElementType::Reference)
-        #                    {
         #                        curNode = infolog.getNode(UtilElementType,Name);
-        #                    }
-        #
         #                    if (!curNode && UtilElementType == UtilElementType::Table)
-        #                    {
         #                        continue;
-        #                    }
-        #
         #                    if (!curNode)
         #                    {
         #                        Warning(strfmt('Элемент "%1" не найден в ветке "%2"', Name, treeNodePath));
         #                        continue;
         #                    }
         #
-        #                    xpoFileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), Name, "xpo");
+        #                    xpoFileName = strFmt("%1\\%2.%3", this.currentDir(treeNodePath), this.sanitizeFileName(Name), "xpo");
         #
         #                    new FileIOPermission(xpoFileName,"rw").assert();
         #
-        #                    curNode.treeNodeExport( xpoFileName, exportFlag);
+        #                    if (isProjectPath)
+        #                    {
+        #                        try
+        #                        {
+        #                            this.exportProjectNode(curNode, xpoFileName);
+        #                        }
+        #                        catch (Exception::Error)
+        #                        {
+        #                            warning(strFmt('Не удалось выгрузить структуру проекта "%1"', Name));
+        #                            CodeAccessPermission::revertAssert();
+        #                            curNode = null;
+        #                            continue;
+        #                        }
+        #                        catch (Exception::CLRError)
+        #                        {
+        #                            warning(strFmt('Не удалось выгрузить структуру проекта "%1"', Name));
+        #                            CodeAccessPermission::revertAssert();
+        #                            curNode = null;
+        #                            continue;
+        #                        }
+        #                    }
+        #                    else
+        #                    {
+        #                        // В Standard-режиме выгружаем не смёрженный (с кастомизацией) вид объекта, а
+        #                        // его состояние "как если бы существовали только стандартные слои" - см. standardLayerNode().
+        #                        // Первая попытка (22.08 - release по AOTLayer, затем в тот же день - release по ссылке
+        #                        // curNode != originalNode) вызвала сначала OutOfMemoryException, а после правки на
+        #                        // сравнение по ссылке - STATUS_HEAP_CORRUPTION (0xC0000374) на реальном полном
+        #                        // прогоне: treeNodeRelease() на узле, возвращённом nodeInLayer(), оказался небезопасен -
+        #                        // это не независимый клон, а узел-представление внутри временного дерева parentGetNode
+        #                        // (сам kernel внутри nodeInLayer освобождает ТОЛЬКО parentGetNode, никогда возвращаемый
+        #                        // tmp). История обеих попыток - в git (коммит 0a7a658) и памяти
+        #                        // open-issue-standard-export-oom-leak.md
+        #                        // Новый подход (fix #2): не бороться с release вообще, а не создавать клон там где он
+        #                        // не нужен. isCustomizedNode() дешёвой проверкой (без клона) определяет, есть ли у
+        #                        // объекта вообще определение выше стандартных слоёв. Для подавляющего
+        #                        // большинства объектов (не кастомизированы) клонирование пропускается целиком -
+        #                        // curNode остаётся живым узлом дерева AOT, release не требуется. Клон (без release -
+        #                        // скромная утечка, как в самой первой версии 20.08) создаётся только для реально
+        #                        // кастомизированных объектов - таких на порядок меньше
+        #                        usedStandardClone = (layerMode == SysAOTExportLayerMode_CDT::Standard && this.isCustomizedNode(curNode));
+        #                        if (usedStandardClone)
+        #                        {
+        #                            curNode = this.standardLayerNode(curNode);
+        #                        }
+        #
+        #                        curNode.treeNodeExport( xpoFileName, exportFlag);
+        #
+        #                        // nodeInLayer() откатывает к стандарту саму коллекцию Fields таблицы, но НЕ вложенные
+        #                        // Field Groups - чистим пост-обработкой того же файла, что только что записали -
+        #                        // см. stripLeakedFieldGroupMembers() и память open-issue-standard-export-oom-leak.md
+        #                        if (usedStandardClone)
+        #                        {
+        #                            this.stripLeakedFieldGroupMembers(curNode, xpoFileName);
+        #                        }
+        #                    }
         #
         #                    cnt++;
         #                    CodeAccessPermission::revertAssert();
@@ -442,15 +1158,12 @@ Formatversion: 1
         #            }
         #        }
         #
-        #        // Удаляем лишние файлы. Если для текущей ветки существует директория.
         #        if ( deleteFilesNotFoundInAOT
         #          && SysFile::fileExists(this.currentDir(treeNodePath, false), true) )
         #        {
-        #            // Список названий файлов в текущей директории
         #            deletedFileNameSet  = SysFile::DirectoryFileNameSet( this.currentDir(treeNodePath), strFmt("*%1", this.treeNodePath2FileExtension(treeNodePath)), false);
         #
-        #            // Исключаем из списка названий файлов список названий экспортированных объектов
-        #            deletedFileNameSet  = Set::difference(deletedFileNameSet, utilMap.keySet());
+        #            deletedFileNameSet  = Set::difference(deletedFileNameSet, this.sanitizedNameSet(utilMap));
         #
         #            deletedFileNameEnumerator   = deletedFileNameSet.getEnumerator();
         #            while (deletedFileNameEnumerator.moveNext())
@@ -467,11 +1180,151 @@ Formatversion: 1
         #            }
         #        }
         #    }
-        #
+        #    if (this.shouldExportSystemDocumentation())
+        #    {
+        #        cnt += this.exportSystemDocumentation();
+        #    }
+        #    // Выгружается всегда, кроме случая когда задана маска на другую ветку (shouldExportLabelFiles) -
+        #    // фильтрация по слою внутри самого exportLabelFiles() (layerMatches по AOTLayer() каждого префикса)
+        #    if (this.shouldExportLabelFiles())
+        #    {
+        #        cnt += this.exportLabelFiles();
+        #    }
         #    if (cnt)
         #    {
         #        info(strfmt("Выгружено %1 за %2 мс", cnt, WinAPI::getTickCount()-stTime));
         #    }
+        #}
+      ENDSOURCE
+      SOURCE #sanitizedNameSet
+        #protected Set sanitizedNameSet(Map _utilMap)
+        #{
+        #    Set             ret = new Set(Types::String);
+        #    SetEnumerator   se  = _utilMap.keySet().getEnumerator();
+        #;
+        #    while (se.moveNext())
+        #    {
+        #        ret.add(this.sanitizeFileName(se.current()));
+        #    }
+        #
+        #    return ret;
+        #}
+      ENDSOURCE
+      SOURCE #sanitizeFileName
+        #protected FileName sanitizeFileName(str _name)
+        #{
+        #    str     invalidChars    = @"\/:*?<>|" + '"';
+        #    str     ret             = _name;
+        #    int     i;
+        #;
+        #    for (i = 1; i <= strLen(invalidChars); i++)
+        #    {
+        #        ret = strReplace(ret, subStr(invalidChars, i, 1), "_");
+        #    }
+        #
+        #    return ret;
+        #}
+      ENDSOURCE
+      SOURCE #shouldExportLabelFiles
+        #protected boolean shouldExportLabelFiles()
+        #{
+        #    container pathFilter;
+        #    str       treeNodePath;
+        #;
+        #    if (!aotPathMask)
+        #    {
+        #        return true;
+        #    }
+        #
+        #    if (this.isNegatedMask())
+        #    {
+        #        return !this.excludedTreeNodePaths().in(@"Label Files");
+        #    }
+        #
+        #    pathFilter   = this.parseAOTPathMask(aotPathMask);
+        #    treeNodePath = this.canonicalTreeNodePath(conPeek(pathFilter, 1));
+        #
+        #    return strUpr(treeNodePath) == strUpr(@"Label Files");
+        #}
+      ENDSOURCE
+      SOURCE #shouldExportSystemDocumentation
+        #// То же самое, что shouldExportLabelFiles() - без этой проверки exportSystemDocumentation()
+        #// вызывался всегда при layerMode==Standard, игнорируя aotPathMask.
+        #protected boolean shouldExportSystemDocumentation()
+        #{
+        #    container       pathFilter;
+        #    str             treeNodePath;
+        #    SetEnumerator   se;
+        #;
+        #    // Восстановлена проверка layerMode, потерянная при рефакторинге 23.08.2026: без неё
+        #    // обычный инкрементальный export() (layerMode=Customization, aotPathMask пуст) тоже проходил
+        #    // это условие и на каждом прогоне тянул System Documentation целиком (exportSystemDocumentation()
+        #    // и её под-методы не фильтруют по checkDateTime вообще - это всегда полный дамп, не инкремент).
+        #    if (layerMode != SysAOTExportLayerMode_CDT::Standard)
+        #    {
+        #        return false;
+        #    }
+        #
+        #    if (!aotPathMask)
+        #    {
+        #        return true;
+        #    }
+        #
+        #    if (this.isNegatedMask())
+        #    {
+        #        se = this.excludedTreeNodePaths().getEnumerator();
+        #
+        #        while (se.moveNext())
+        #        {
+        #            if (strUpr(subStr(se.current(), 1, strLen(@"System Documentation"))) == strUpr(@"System Documentation"))
+        #            {
+        #                return false;
+        #            }
+        #        }
+        #
+        #        return true;
+        #    }
+        #
+        #    pathFilter   = this.parseAOTPathMask(aotPathMask);
+        #    treeNodePath = conPeek(pathFilter, 1);
+        #
+        #    return strUpr(subStr(treeNodePath, 1, strLen(@"System Documentation"))) == strUpr(@"System Documentation");
+        #}
+      ENDSOURCE
+      SOURCE #splitCommaList
+        #// Разбивает список веток через запятую (тело инвертированной маски после "!") на
+        #// отдельные куски, обрезая пробелы по краям каждого. Например
+        #// "AOT\Forms\*, AOT\Classes\*" -> 2 куска. Ручной разбор через subStr/strScan вместо
+        #// готового str2con - чтобы не гадать точную сигнатуру/доступность кернельной функции
+        #protected container splitCommaList(str _body)
+        #{
+        #    container ret;
+        #    str       body = _body;
+        #    str       piece;
+        #    int       commaPos;
+        #;
+        #    while (strLen(body))
+        #    {
+        #        commaPos = strScan(body, ',', 1, strLen(body));
+        #
+        #        if (commaPos)
+        #        {
+        #            piece = strLRTrim(subStr(body, 1, commaPos - 1));
+        #            body  = subStr(body, commaPos + 1, strLen(body) - commaPos);
+        #        }
+        #        else
+        #        {
+        #            piece = strLRTrim(body);
+        #            body  = "";
+        #        }
+        #
+        #        if (piece)
+        #        {
+        #            ret += [piece];
+        #        }
+        #    }
+        #
+        #    return ret;
         #}
       ENDSOURCE
       SOURCE #sqlObjectTypeView
@@ -480,11 +1333,109 @@ Formatversion: 1
         #    return "VIEW";
         #}
       ENDSOURCE
-      SOURCE #treeNodePath2FileExtension
-        #// Для ветки возвращаем расширение файлов
-        #str treeNodePath2FileExtension(str treeNodePath)
+      SOURCE #standardLayerNode
+        #// В Standard-режиме объект мог быть частично кастомизирован (например метод переопределён
+        #// в слое usr поверх стандартного sys) - обычный curNode.treeNodeExport() выгружает
+        #// СМЕРЖЕННОЕ (текущее видимое) содержимое, то есть вместе с кастомизацией,
+        #// что для "чистого стандарта" не годится. SysTreeNode::nodeInLayer(_node, _layer, forceLayer, old) -
+        #// штатный kernel-механизм (тот же, которым пользуется встроенный в AX инструмент
+        #// Compare/SysCompareCreateProject). ВАЖНО: forceLayer=true означает "только ТОЧНОЕ совпадение
+        #// слоя" (вернёт null, если у объекта нет определения ровно на указанном слое - проверено
+        #// реальным тестом); forceLayer=false запускает поиск ВНИЗ от указанного слоя до ближайшего
+        #// с реальным определением - именно это и нужно для "как если бы существовали только
+        #// стандартные слои". Проверено на реальном кастомизированном стандартном классе
+        #// SalesTableType_ReturnItem: результат вернулся с AOTLayer=sys, diff с обычным экспортом показал
+        #// ровно два откатившихся ALK-блока, остальной код идентичен. Если объект вообще не
+        #// кастомизирован, возвращает тот же узел (поведение идентично текущему). Возвращает
+        #// null для не layer-aware типов узлов - тогда возвращаем исходный узел как fallback
+        #protected TreeNode standardLayerNode(TreeNode _node)
         #{
-        #    if (this.treeNodePathIsSql(treeNodePath))
+        #    TreeNode standardNode;
+        #;
+        #    standardNode = SysTreeNode::nodeInLayer(_node, #LayerStandardTo, false, false);
+        #
+        #    return standardNode ? standardNode : _node;
+        #}
+      ENDSOURCE
+      SOURCE #stripLeakedFieldGroupMembers
+        #// nodeInLayer() (standardLayerNode()) корректно откатывает к стандарту саму коллекцию Fields
+        #// таблицы, но НЕ пересбирает вложенные Field Groups - для них getLayeredNodeMap()
+        #// вообще не показывает отдельного sys-слоя (проверено диагностикой на
+        #// InventDim\Field Groups\AutoLookup, 26.08.2026) - GROUPFIELDS в уже записанном .xpo может
+        #// содержать кастомные имена полей, которых уже нет в только что выгруженной секции
+        #// Fields того же файла - вычищаем такие строки пост-обработкой текста.
+        #// ВАЖНО (26.08.2026): первая версия через построчное чтение TextIo ничего не удаляла:
+        #// TextIo.read() в этой версии AX молча возвращает ПУСТУЮ строку для ЛЮБОЙ строки с ведущими
+        #// пробелами (а GROUPFIELDS-строки всегда с отступом) - подтверждено изолированным
+        #// юнит-тестом (простые "LINE1".. без отступа читаются нормально, " ONESPACE" и любая строка с
+        #// отступом - пустая строка). Вторая версия - .NET Regex через CLR (System.IO.File +
+        #// System.Text.RegularExpressions.Regex), весь файл одной строкой - рабочее. Две гочты по пути: имена
+        #// переменных "match"/"group" - зарезервированные слова в X++ (не использовать как имена
+        #// переменных), и System.Text.RegularExpressions.Match.get_Groups().get_Item(N) цепочкой не компилируется -
+        #// берём весь Match.Value целиком и режем имя поля обычными subStr/strLTrim/strRTrim/strRem
+        #// (strRTrim НЕ вычищает \r\n - нужен явный strRem)
+        #protected void stripLeakedFieldGroupMembers(TreeNode _standardNode, FileName _xpoFileName)
+        #{
+        #    TreeNode                                        fieldsNode, fieldNode;
+        #    Set                                              validFieldNames;
+        #    System.String                                    content, pattern, fullMatchClr;
+        #    System.Text.RegularExpressions.Regex             regex;
+        #    System.Text.RegularExpressions.MatchCollection    matches;
+        #    System.Text.RegularExpressions.Match              rxMatch;
+        #    str                                              fullMatch, trimmed, fieldName;
+        #    int                                              i, matchCount, removedCount;
+        #;
+        #    if (!_standardNode.AOTfindChild("Field Groups"))
+        #    {
+        #        return;
+        #    }
+        #
+        #    fieldsNode = _standardNode.AOTfindChild("Fields");
+        #    if (!fieldsNode)
+        #    {
+        #        return;
+        #    }
+        #
+        #    validFieldNames = new Set(Types::String);
+        #    fieldNode = fieldsNode.AOTfirstChild();
+        #    while (fieldNode)
+        #    {
+        #        validFieldNames.add(fieldNode.treeNodeName());
+        #        fieldNode = fieldNode.AOTnextSibling();
+        #    }
+        #
+        #    content = System.IO.File::ReadAllText(_xpoFileName);
+        #    pattern = "(?m)^[ \t]*#\\w+[ \t]*\r?\n";
+        #    regex = new System.Text.RegularExpressions.Regex(pattern);
+        #    matches = regex.Matches(content);
+        #    matchCount = matches.get_Count();
+        #
+        #    removedCount = 0;
+        #    for (i = 0; i < matchCount; i++)
+        #    {
+        #        rxMatch = matches.get_Item(i);
+        #        fullMatchClr = rxMatch.get_Value();
+        #        fullMatch = fullMatchClr;
+        #        trimmed = strRem(strLTrim(strRTrim(fullMatch)), "\r\n");
+        #        fieldName = subStr(trimmed, 2, strLen(trimmed) - 1);
+        #        if (!validFieldNames.in(fieldName))
+        #        {
+        #            content = content.Replace(fullMatchClr, "");
+        #            removedCount++;
+        #        }
+        #    }
+        #
+        #    if (removedCount)
+        #    {
+        #        System.IO.File::WriteAllText(_xpoFileName, content);
+        #        info(strFmt("stripLeakedFieldGroupMembers: %1 - удалено %2 кастомных членов Field Group", _xpoFileName, removedCount));
+        #    }
+        #}
+      ENDSOURCE
+      SOURCE #treeNodePath2FileExtension
+        #str treeNodePath2FileExtension(str _treeNodePath)
+        #{
+        #    if (this.treeNodePathIsSQL(_treeNodePath))
         #    {
         #        return ".sql";
         #    }
@@ -492,17 +1443,15 @@ Formatversion: 1
         #    return ".xpo";
         #}
       ENDSOURCE
-      SOURCE #treeNodePath2SqlObjectTypeFilter
-        #// Для ветки SQL* конвертируем путь в фильтр типа объекта
-        #// Например, для SQL\Scalar-valued Functions возвращаем 'SQL_SCALAR_FUNCTION'
-        #str treeNodePath2SqlObjectTypeFilter(str treeNodePath)
+      SOURCE #treeNodePath2SQLObjectTypeFilter
+        #str treeNodePath2SQLObjectTypeFilter(str _treeNodePath)
         #{
-        #    if (!this.treeNodePathIsSql(treeNodePath))
+        #    if (!this.treeNodePathIsSQL(_treeNodePath))
         #    {
         #        throw error(Error::wrongUseOfFunction(funcName()));
         #    }
         #
-        #    switch (subStr(treeNodePath, 5, strLen(treeNodePath) - 4))
+        #    switch (subStr(_treeNodePath, 5, strLen(_treeNodePath) - 4))
         #    {
         #        case "Triggers":
         #            return "'SQL_TRIGGER'";
@@ -523,12 +1472,10 @@ Formatversion: 1
         #    throw error(Error::wrongUseOfFunction(funcName()));
         #}
       ENDSOURCE
-      SOURCE #treeNodePathIsSql
-        #// Относится ли ветка к объектам SQL
-        #// Например, ветка SQL\Scalar-valued Functions относится
-        #boolean treeNodePathIsSql(str treeNodePath)
+      SOURCE #treeNodePathIsSQL
+        #boolean treeNodePathIsSQL(str _treeNodePath)
         #{
-        #    return subStr(treeNodePath,1,3) == 'SQL';
+        #    return subStr(_treeNodePath,1,3) == 'SQL';
         #}
       ENDSOURCE
       SOURCE #treeNodePathSet
@@ -550,7 +1497,15 @@ Formatversion: 1
         #        treeNodePathSet.add(@"Data Dictionary\Views");
         #
         #        treeNodePathSet.add(@"Data Sets");
-        #        treeNodePathSet.add(@"Forms"); // формы на стороне сервера не доступны
+        #        treeNodePathSet.add(@"Forms");
+        #
+        #        // Jobs выгружаются все подряд, без фильтра по имени (решение 01.10.2026). Ветку добавляем, только
+        #        // если в ней есть хотя бы один объект: run() определяет тип объектов ветки по AOTfirstChild() и на
+        #        // пустой ветке упал бы на null-узле.
+        #        if (TreeNode::findNode(@"Jobs").AOTfirstChild())
+        #        {
+        #            treeNodePathSet.add(@"Jobs");
+        #        }
         #
         #        treeNodePathSet.add(@"Macros");
         #        treeNodePathSet.add(@"Menu Items\Display");
@@ -574,7 +1529,8 @@ Formatversion: 1
         #        treeNodePathSet.add(@"Resources");
         #        treeNodePathSet.add(@"References");
         #
-        #        // Объекты в БД, которые создаются и модифицируются не штатными механизмами аксапты
+        #        treeNodePathSet.add(@"Projects\Shared");
+        #
         #        treeNodePathSet.add(@"SQL\Triggers");
         #        treeNodePathSet.add(@"SQL\Table-valued Functions");
         #        treeNodePathSet.add(@"SQL\Scalar-valued Functions");
@@ -595,6 +1551,9 @@ Formatversion: 1
         #        case #CurrentVersion:
         #            [version, #CurrentList] = _packedClass;
         #            break;
+        #        case 2:
+        #            [version, xppDir, deleteFilesNotFoundInAOT, checkDateTime] = _packedClass;
+        #            break;
         #        default :
         #            return false;
         #    }
@@ -610,11 +1569,130 @@ Formatversion: 1
         #        return CheckFailed("Не указана директория для экспорта!");
         #    }
         #
+        #    if (!this.validateAOTPathMask()) return false;
+        #
+        #    if (layerMode < SysAOTExportLayerMode_CDT::All || layerMode > SysAOTExportLayerMode_CDT::Standard)
+        #    {
+        #        return CheckFailed(strFmt("Недопустимый режим слоёв: %1. Допустимо: %2=All, %3=Customization, %4=Standard",
+        #            enum2int(layerMode),
+        #            enum2int(SysAOTExportLayerMode_CDT::All),
+        #            enum2int(SysAOTExportLayerMode_CDT::Customization),
+        #            enum2int(SysAOTExportLayerMode_CDT::Standard)));
+        #    }
+        #
         #    return SysFile::checkFileExists( xppDir, true);
         #}
       ENDSOURCE
-      SOURCE #WithCheckDateTime
-        #SysAOTExport_CDT WithCheckDateTime(utcDateTime _checkDateTime)
+      SOURCE #validateAOTPathMask
+        #protected boolean validateAOTPathMask()
+        #{
+        #    container pathFilter;
+        #    str       requestedTreeNodePath;
+        #    str       objectNameMask;
+        #    str       maskBody;
+        #    container pieces;
+        #    int       i;
+        #;
+        #    if (!aotPathMask)
+        #    {
+        #        return true;
+        #    }
+        #
+        #    // Расширено до нескольких исключаемых веток через запятую - каждая валидируется отдельно
+        #    // через validateOneTreeNodePath()
+        #    if (this.isNegatedMask())
+        #    {
+        #        maskBody = subStr(aotPathMask, 2, strLen(aotPathMask) - 1);
+        #        pieces   = this.splitCommaList(maskBody);
+        #
+        #        if (!conLen(pieces))
+        #        {
+        #            return checkFailed(strFmt('Некорректная маска пути AOT "%1": после "!" ожидается хотя бы одна ветка', aotPathMask));
+        #        }
+        #
+        #        for (i = 1; i <= conLen(pieces); i++)
+        #        {
+        #            pathFilter            = this.parseAOTPathMask(conPeek(pieces, i));
+        #            requestedTreeNodePath = conPeek(pathFilter, 1);
+        #            objectNameMask        = conPeek(pathFilter, 2);
+        #
+        #            if (objectNameMask && objectNameMask != "*")
+        #            {
+        #                return checkFailed(strFmt('Инвертированная маска "%1" исключает целые ветки - маска имени объекта каждой ветки должна быть "*"', aotPathMask));
+        #            }
+        #
+        #            if (!this.validateOneTreeNodePath(requestedTreeNodePath, objectNameMask))
+        #            {
+        #                return false;
+        #            }
+        #        }
+        #
+        #        return true;
+        #    }
+        #
+        #    pathFilter            = this.parseAOTPathMask(aotPathMask);
+        #    requestedTreeNodePath = conPeek(pathFilter, 1);
+        #    objectNameMask        = conPeek(pathFilter, 2);
+        #
+        #    return this.validateOneTreeNodePath(requestedTreeNodePath, objectNameMask);
+        #}
+      ENDSOURCE
+      SOURCE #validateOneTreeNodePath
+        #// Общая проверка одной ветки+маски имени - вынесена, чтобы не дублировать между
+        #// обычной и инвертированной (несколько веток через запятую) валидацией в validateAOTPathMask()
+        #protected boolean validateOneTreeNodePath(str _requestedTreeNodePath, str _objectNameMask)
+        #{
+        #    str       treeNodePath;
+        #    TreeNode  pathNode;
+        #;
+        #    if (!_requestedTreeNodePath || !_objectNameMask)
+        #    {
+        #        return checkFailed(strFmt('Некорректная маска пути AOT "%1": ожидаются путь ветки и маска имени объекта', aotPathMask));
+        #    }
+        #
+        #    if (strScan(_requestedTreeNodePath, "*?", 1, strLen(_requestedTreeNodePath)))
+        #    {
+        #        return checkFailed(strFmt('Некорректная маска пути AOT "%1": символы * и ? допустимы только в имени объекта', aotPathMask));
+        #    }
+        #
+        #    treeNodePath = this.canonicalTreeNodePath(_requestedTreeNodePath);
+        #
+        #    if (!treeNodePath)
+        #    {
+        #        return checkFailed(strFmt('Ветка "%1" из маски "%2" не поддерживается экспортом', _requestedTreeNodePath, aotPathMask));
+        #    }
+        #
+        #    if (treeNodePath == @"Projects\Shared")
+        #    {
+        #        if (!SysTreeNode::getSharedProject())
+        #        {
+        #            return checkFailed(strFmt('Ветка "%1" недоступна', treeNodePath));
+        #        }
+        #    }
+        #    else if (!this.treeNodePathIsSQL(treeNodePath))
+        #    {
+        #        pathNode = TreeNode::findNode(treeNodePath);
+        #
+        #        if (!pathNode)
+        #        {
+        #            return checkFailed(strFmt('Ветка "%1" не найдена в AOT', treeNodePath));
+        #        }
+        #    }
+        #
+        #    return true;
+        #}
+      ENDSOURCE
+      SOURCE #withAOTPathMask
+        #SysAOTExport_CDT withAOTPathMask(str _aotPathMask)
+        #{
+        #;
+        #    aotPathMask = _aotPathMask;
+        #
+        #    return this;
+        #}
+      ENDSOURCE
+      SOURCE #withCheckDateTime
+        #SysAOTExport_CDT withCheckDateTime(utcdatetime _checkDateTime)
         #{
         #;
         #    checkDateTime   = _checkDateTime;
@@ -622,39 +1700,276 @@ Formatversion: 1
         #    return this;
         #}
       ENDSOURCE
-      SOURCE #WithDeleteFilesNotFoundInAOT
-        #SysAOTExport_CDT WithDeleteFilesNotFoundInAOT(
+      SOURCE #withDeleteFilesNotFoundInAOT
+        #SysAOTExport_CDT withDeleteFilesNotFoundInAOT(
         #    boolean _deleteFilesNotFoundInAOT
         #)
         #{
         #;
         #    deleteFilesNotFoundInAOT    = _deleteFilesNotFoundInAOT;
+        #
         #    return this;
         #}
       ENDSOURCE
-      SOURCE #WithXppDir
-        #SysAOTExport_CDT WithXppDir( str _xppDir)
+      SOURCE #withLayerMode
+        #SysAOTExport_CDT withLayerMode(SysAOTExportLayerMode_CDT _layerMode)
+        #{
+        #;
+        #    layerMode = _layerMode;
+        #
+        #    return this;
+        #}
+      ENDSOURCE
+      SOURCE #withXppDir
+        #SysAOTExport_CDT withXppDir( str _xppDir)
         #{
         #;
         #    xppDir  = _xppDir;
+        #
         #    return this;
         #}
       ENDSOURCE
       SOURCE #description
         #static ClassDescription description()
         #{
-        #    return "Экспорт объектов AOT из слоёв usr и cus в указанную папку";
+        #    return "Экспорт объектов AOT (All / Customization / Standard) в указанную папку";
+        #}
+      ENDSOURCE
+      SOURCE #diagLabelPrefix
+        #// Временная диагностика - удалить после проверки
+        #static str diagLabelPrefix(str _prefixName)
+        #{
+        #    TreeNode node = TreeNode::findNode(@"Label Files");
+        #    TreeNode prefixNode;
+        #    str result = "";
+        #    UtilEntryLevel lvl;
+        #;
+        #    if (!node)
+        #    {
+        #        return "Label Files NOT FOUND";
+        #    }
+        #
+        #    prefixNode = node.AOTfindChild(_prefixName);
+        #    if (!prefixNode)
+        #    {
+        #        return strFmt("prefix %1 NOT FOUND under Label Files", _prefixName);
+        #    }
+        #
+        #    try
+        #    {
+        #        lvl = prefixNode.AOTLayer();
+        #        result += strFmt("AOTLayer=%1 (int=%2); ", enum2str(lvl), lvl);
+        #    }
+        #    catch
+        #    {
+        #        result += "AOTLayer THREW; ";
+        #    }
+        #
+        #    return result;
         #}
       ENDSOURCE
       SOURCE #export
         #static void export(
         #    str     _xppDir
-        #  , boolean _deleteFilesNotFoundInAOT = true
-        #)
+        #  , str     _checkDateYyyyMmdd = ""
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    SysAOTExport_CDT    exporter = new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Customization);
+        #;
+        #    // Пусто - остаётся дефолт new() (-10 дней): безопасный fallback для
+        #    // первого прогона контура, пока ещё нет export-meta.json
+        #    if (_checkDateYyyyMmdd)
+        #    {
+        #        exporter.withCheckDateTime(SysAOTExport_CDT::parseCheckDateYyyyMmdd(_checkDateYyyyMmdd));
+        #    }
+        #
+        #    exporter.run();
+        #}
+      ENDSOURCE
+      SOURCE #exportFull
+        #static void exportFull(
+        #    str     _xppDir
+        #  , boolean _deleteFilesNotFoundInAOT = true)
         #{
         #    new SysAOTExport_CDT()
-        #        .WithXppDir(_xppDir)
-        #        .WithDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withXppDir(_xppDir)
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Customization)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportFullStandard
+        #static void exportFullStandard(
+        #    str     _xppDir
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    // Тот же раздел, что и exportStandard() - см. там комментарий и память
+        #    // open-issue-standard-export-oom-leak.md. Здесь ещё вероятнее - полный объём без
+        #    // ограничения по дате. Четыре последовательных прогона - Forms, Classes,
+        #    // Data Dictionary\Tables, остальное
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Forms\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Classes\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Data Dictionary\Tables\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"!AOT\Forms\*,AOT\Classes\*,AOT\Data Dictionary\Tables\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportFullStandardClasses
+        #// См. exportFullStandardForms()
+        #static void exportFullStandardClasses(
+        #    str     _xppDir
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Classes\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportFullStandardForms
+        #// Отдельная точка входа для slice-конвейера (отдельный запуск Ax32.exe на каждую
+        #// ветку) - вместо одного процесса с 4 последовательными .run() (exportFullStandard()) -
+        #// клиент всё равно падал на Data Dictionary\Tables даже с внутренним разделением
+        #// (25.08.2026), см. память open-issue-standard-export-oom-leak.md. Перезапуск Ax32 между
+        #// ветами гарантирует чистое состояние памяти на каждый срез
+        #static void exportFullStandardForms(
+        #    str     _xppDir
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Forms\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportFullStandardOther
+        #// См. exportFullStandardForms() - "остальное" через уже готовую инвертированную маску
+        #// (isNegatedMask()/excludedTreeNodePaths(), поддерживает список веток через запятую)
+        #static void exportFullStandardOther(
+        #    str     _xppDir
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"!AOT\Forms\*,AOT\Classes\*,AOT\Data Dictionary\Tables\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportFullStandardTables
+        #// См. exportFullStandardForms()
+        #static void exportFullStandardTables(
+        #    str     _xppDir
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Data Dictionary\Tables\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportPathMask
+        #static void exportPathMask(
+        #    str     _xppDir
+        #  , str     _aotPathMask
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(_aotPathMask)
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withCheckDateTime(DateTimeUtil::minValue())
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::All)
+        #        .run();
+        #}
+      ENDSOURCE
+      SOURCE #exportStandard
+        #static void exportStandard(
+        #    str     _xppDir
+        #  , str     _checkDateYyyyMmdd = ""
+        #  , boolean _deleteFilesNotFoundInAOT = true)
+        #{
+        #    // Один вызов .run() на весь Standard надёжно падает на Forms (см. память
+        #    // open-issue-standard-export-oom-leak.md). Корневую причину в nodeInLayer()/standardLayerNode()
+        #    // на Form не нашли - обходим архитектурно: независимые прогоны через инвертированную
+        #    // маску (см. isNegatedMask()/excludedTreeNodePaths()). Реальный полный прогон 25.08.2026
+        #    // показал: Forms и Classes по отдельности отрабатывают чисто, а падает дальше - на
+        #    // Data Dictionary\Tables (предположительно из-за накопленной памяти внутри одного процесса,
+        #    // не исследовано до конца). Для дополнительного запаса надёжности выделяю в свой отдельный
+        #    // прогон ещё и Data Dictionary\Tables - четыре последовательных прогона вместо трёх.
+        #    // excludedTreeNodePaths() принимает любое число веток через запятую. Вызываю
+        #    // последовательно - один AX-клиент не может обрабатывать несколько прогонов одновременно
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Forms\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .withCheckDateTime(_checkDateYyyyMmdd ? SysAOTExport_CDT::parseCheckDateYyyyMmdd(_checkDateYyyyMmdd) : DateTimeUtil::addDays(DateTimeUtil::utcNow(), -10))
+        #        .run();
+        #
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Classes\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .withCheckDateTime(_checkDateYyyyMmdd ? SysAOTExport_CDT::parseCheckDateYyyyMmdd(_checkDateYyyyMmdd) : DateTimeUtil::addDays(DateTimeUtil::utcNow(), -10))
+        #        .run();
+        #
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"AOT\Data Dictionary\Tables\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .withCheckDateTime(_checkDateYyyyMmdd ? SysAOTExport_CDT::parseCheckDateYyyyMmdd(_checkDateYyyyMmdd) : DateTimeUtil::addDays(DateTimeUtil::utcNow(), -10))
+        #        .run();
+        #
+        #    new SysAOTExport_CDT()
+        #        .withXppDir(_xppDir)
+        #        .withAOTPathMask(@"!AOT\Forms\*,AOT\Classes\*,AOT\Data Dictionary\Tables\*")
+        #        .withDeleteFilesNotFoundInAOT(_deleteFilesNotFoundInAOT)
+        #        .withLayerMode(SysAOTExportLayerMode_CDT::Standard)
+        #        .withCheckDateTime(_checkDateYyyyMmdd ? SysAOTExport_CDT::parseCheckDateYyyyMmdd(_checkDateYyyyMmdd) : DateTimeUtil::addDays(DateTimeUtil::utcNow(), -10))
         #        .run();
         #}
       ENDSOURCE
@@ -667,6 +1982,40 @@ Formatversion: 1
         #    {
         #        process.run();
         #    }
+        #}
+      ENDSOURCE
+      SOURCE #parseCheckDateYyyyMmdd
+        #static utcdatetime parseCheckDateYyyyMmdd(str _value)
+        #{
+        #    int checkDay;
+        #    int checkMonth;
+        #    int checkYear;
+        #    int i;
+        #    str ch;
+        #;
+        #    // Строго 8 цифр без разделителей - строка приходит от resolve_check_date.ps1
+        #    // машинно, руками не набирается. Падать, а не тихо откатываться на дефолт:
+        #    // тихий fallback здесь вернул бы тот же баг с потерей данных, который эта
+        #    // правка устраняет
+        #    if (strLen(_value) != 8)
+        #    {
+        #        throw error(strFmt("Некорректный формат даты порога (ожидается yyyyMMdd, 8 цифр): '%1'", _value));
+        #    }
+        #
+        #    for (i = 1; i <= 8; i++)
+        #    {
+        #        ch = subStr(_value, i, 1);
+        #        if (ch < '0' || ch > '9')
+        #        {
+        #            throw error(strFmt("Некорректный формат даты порога (ожидается yyyyMMdd, 8 цифр): '%1'", _value));
+        #        }
+        #    }
+        #
+        #    checkYear  = str2int(subStr(_value, 1, 4));
+        #    checkMonth = str2int(subStr(_value, 5, 2));
+        #    checkDay   = str2int(subStr(_value, 7, 2));
+        #
+        #    return DateTimeUtil::newDateTime(mkDate(checkDay, checkMonth, checkYear), 0);
         #}
       ENDSOURCE
     ENDMETHODS
